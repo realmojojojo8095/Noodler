@@ -1,0 +1,176 @@
+<style>
+  body { 
+    font-family: Inter, sans-serif; padding: 16px; margin: 0; 
+    display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; 
+    background-color: var(--figma-color-bg); color: var(--figma-color-text); 
+  }
+  .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  p { margin: 0; font-size: 12px; color: var(--figma-color-text-secondary); }
+  .info-icon { cursor: pointer; width: 16px; height: 16px; fill: var(--figma-color-icon-tertiary); transition: fill 0.2s; }
+  .info-icon:hover { fill: var(--figma-color-icon); }
+  #infoPanel {
+    display: none; padding: 10px; margin-bottom: 12px; font-size: 11px; line-height: 1.4;
+    background-color: var(--figma-color-bg-secondary); border: 1px solid var(--figma-color-border); border-radius: 6px;
+  }
+  select {
+    width: 100%; padding: 8px; margin-bottom: 12px; border-radius: 6px; font-size: 12px;
+    background-color: var(--figma-color-bg); color: var(--figma-color-text); border: 1px solid var(--figma-color-border); outline: none;
+  }
+  textarea { 
+    flex-grow: 1; margin-bottom: 12px; padding: 10px; border-radius: 6px; resize: none; 
+    font-family: 'SF Mono', Monaco, monospace; font-size: 11px; white-space: pre; overflow-wrap: normal; overflow-x: scroll;
+    background-color: var(--figma-color-bg-secondary); color: var(--figma-color-text); border: 1px solid var(--figma-color-border); outline: none;
+  }
+  button { 
+    background-color: var(--figma-color-bg-brand); color: var(--figma-color-text-onbrand); 
+    border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px;
+  }
+  button:hover { background-color: var(--figma-color-bg-brand-hover); }
+</style>
+
+<div class="header">
+  <p>Select frames to extract prototype routing data.</p>
+  <svg id="infoBtn" class="info-icon" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
+</div>
+
+<div id="infoPanel">
+  <strong>How to use:</strong> Select a group of frames containing prototype connections. 
+  Use the dropdown below to export valid routing logic formatted perfectly for your dev stack.
+</div>
+
+<select id="formatSelect">
+  <option value="json">JSON (Raw Data)</option>
+  <option value="markdown">Markdown Table (Docs)</option>
+  <option value="ios">iOS (SwiftUI Navigation)</option>
+  <option value="android">Android (Jetpack Compose)</option>
+</select>
+
+<textarea id="promptOutput" readonly placeholder="Routing data will appear here..."></textarea>
+<button id="copyBtn">Copy Data</button>
+
+<script>
+  let currentData = [];
+
+  document.getElementById('infoBtn').onclick = () => {
+    const panel = document.getElementById('infoPanel');
+    panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
+  };
+
+  onmessage = (event) => {
+    const msg = event.data.pluginMessage;
+    const textArea = document.getElementById('promptOutput');
+    if (msg.type === 'success') {
+      currentData = msg.data; 
+      formatData();           
+    } else if (msg.type === 'error') {
+      currentData = [];
+      textArea.value = msg.message;
+    }
+  };
+
+  document.getElementById('formatSelect').onchange = formatData;
+
+  const cleanCodeName = (str) => str.replace(/[^a-zA-Z0-9]/g, '');
+  const toRouteFormat = (str) => str.toLowerCase().replace(/[^a-z0-9]/g, '_');
+  const cleanSec = (num) => parseFloat(Number(num).toFixed(3)); 
+
+  function formatData() {
+    const format = document.getElementById('formatSelect').value;
+    const textArea = document.getElementById('promptOutput');
+    if (!currentData || currentData.length === 0) return;
+
+    if (format === 'json') {
+      const cleanJson = currentData.map(row => {
+          let updated = { ...row };
+          if (updated.transition && updated.transition.duration) {
+              updated.transition.duration = cleanSec(updated.transition.duration);
+          }
+          return updated;
+      });
+      textArea.value = JSON.stringify(cleanJson, null, 2);
+    } 
+    else if (format === 'markdown') {
+      let md = "| Source Element | Trigger | Action | Destination | Transition |\n|---|---|---|---|---|\n";
+      currentData.forEach(row => {
+        const triggerText = row.delayMs !== null ? `${row.trigger} (${row.delayMs}ms)` : row.trigger;
+        let trans = "Instant";
+        if (row.transition) {
+            const dur = row.transition.duration ? ` ${cleanSec(row.transition.duration)}s` : "";
+            trans = `${row.transition.type}${dur}`;
+        }
+        md += `| ${row.sourceElement} | \`${triggerText}\` | \`${row.action}\` | **${row.destinationFrame}** | ${trans} |\n`;
+      });
+      textArea.value = md;
+    } 
+    else if (format === 'ios') {
+      let swift = "";
+      currentData.forEach(row => {
+        const source = cleanCodeName(row.sourceElement);
+        const dest = cleanCodeName(row.destinationFrame);
+        
+        let animMod = "";
+        if (row.transition && row.transition.duration) {
+            animMod = `\n    .animation(.easeInOut(duration: ${cleanSec(row.transition.duration)}), value: navigateTo${dest})`;
+        }
+        
+        if (row.trigger === 'AFTER_TIMEOUT') {
+          const seconds = cleanSec(row.delayMs / 1000);
+          swift += `// Timeout on ${row.sourceElement}\n`;
+          swift += `${source}View()\n    .onAppear {\n`;
+          swift += `        DispatchQueue.main.asyncAfter(deadline: .now() + ${seconds}) {\n`;
+          swift += `            navigateTo${dest} = true\n`;
+          swift += `        }\n    }${animMod}\n\n`;
+        } else {
+          swift += `// ${row.trigger} on ${row.sourceElement}\n`;
+          swift += `NavigationLink(destination: ${dest}View()) {\n`;
+          swift += `    ${source}Component()\n}${animMod}\n\n`;
+        }
+      });
+      textArea.value = swift.trim();
+    } 
+    else if (format === 'android') {
+      let kotlin = "";
+      currentData.forEach(row => {
+        const source = cleanCodeName(row.sourceElement);
+        const destRoute = toRouteFormat(row.destinationFrame);
+
+        let animMs = 0;
+        if (row.transition && row.transition.duration) {
+            animMs = Math.round(row.transition.duration * 1000);
+        }
+
+        if (row.trigger === 'AFTER_TIMEOUT') {
+          kotlin += `// Timeout on ${row.sourceElement}\n`;
+          kotlin += `@Composable\nfun ${source}Timeout(navController: NavController) {\n`;
+          kotlin += `    LaunchedEffect(Unit) {\n`;
+          kotlin += `        delay(${row.delayMs}L)\n`; 
+          kotlin += `        navController.navigate("${destRoute}")\n`;
+          kotlin += `    }\n}\n\n`;
+        } else {
+          kotlin += `// ${row.trigger} on ${row.sourceElement}\n`;
+          kotlin += `Button(\n    onClick = { \n`;
+          kotlin += `        navController.navigate("${destRoute}") \n`;
+          kotlin += `    }\n) {\n`;
+          kotlin += `    Text("${row.sourceElement}")\n}\n`;
+          if (animMs > 0) kotlin += `// Note: Set tween(durationMillis = ${animMs}) in NavHost animation spec\n\n`;
+          else kotlin += "\n";
+        }
+      });
+      textArea.value = kotlin.trim();
+    }
+  }
+
+  document.getElementById('copyBtn').onclick = () => {
+    document.getElementById('promptOutput').select();
+    document.execCommand('copy');
+    const btn = document.getElementById('copyBtn');
+    btn.innerText = 'Copied!';
+    setTimeout(() => { btn.innerText = 'Copy Data'; }, 2000);
+  };
+</script>
+
+<div style="margin-top: 16px; text-align: center;">
+  <a href="https://buymeacoffee.com/realmojojojo" target="_blank" style="color: var(--figma-color-text-brand); text-decoration: none; font-size: 11px; font-weight: 400;">
+    Liked the plugin? Buy me a coffee!
+  </a>
+</div>
